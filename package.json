@@ -1,0 +1,33 @@
+{
+	"name": "omp-vikunja-mcp",
+	"version": "0.1.0",
+	"description": "omp extension that connects Vikunja's MCP server (Vikunja >= 2.7.0) to omp",
+	"type": "module",
+	"private": true,
+	"keywords": [
+		"omp-extension",
+		"vikunja",
+		"mcp"
+	],
+	"omp": {
+		"extensions": [
+			"./src/index.ts"
+		]
+	},
+	"scripts": {
+		"check": "biome check --write .",
+		"fmt": "biome format --write .",
+		"lint": "biome lint .",
+		"test": "bun test",
+		"typecheck": "tsc --noEmit"
+	},
+	"peerDependencies": {
+		"@oh-my-pi/pi-coding-agent": "*"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.6.5",
+		"@oh-my-pi/pi-coding-agent": "19.4.8",
+		"@types/bun": "^1.4.5",
+		"typescript": "^7.0.2"
+	}
+}
