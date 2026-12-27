@@ -40,6 +40,10 @@ omp
 
 If the variable is already set when you run `/vikunja setup --env`, setup uses it and does not prompt for the token.
 
+## Agent skill
+
+The plugin ships a `vikunja` skill (`skills/vikunja/SKILL.md`) that guides omp agents through permission presets, safe task edits, multiple instances, and token recovery. Agents pick it up automatically when the plugin is installed; no extra setup is needed.
+
 ## Commands
 
 ```text

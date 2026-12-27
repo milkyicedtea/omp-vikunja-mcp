@@ -15,6 +15,7 @@
 	},
 	"files": [
 		"src",
+		"skills",
 		"CHANGELOG.md"
 	],
 	"omp": {
