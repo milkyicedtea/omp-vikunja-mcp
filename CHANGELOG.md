@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 - 2026-12-27
+
+- Ship a `vikunja` agent skill covering permission presets, multiple instances, safe task edits, and OMP credential recovery.
+
 ## 0.2.0 - 2026-12-27
 
 - `/vikunja setup` stores tokens in omp's credential store by default (`--omp`) and keeps plaintext tokens out of `mcp.json`; `--env[=VAR]` remains supported, and legacy inline entries are still recognized.
