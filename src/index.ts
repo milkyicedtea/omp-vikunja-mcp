@@ -1,7 +1,7 @@
 /**
  * /vikunja — connect omp to a Vikunja instance's MCP server (Vikunja >= 2.7.0).
  *
- *   /vikunja setup [url] [--user|--project] [--inline|--env[=VAR]] [--name NAME]
+ *   /vikunja setup [url] [--user|--project] [--omp|--env[=VAR]] [--name NAME]
  *   /vikunja status [--name NAME]
  *   /vikunja remove [--user|--project] [--name NAME]
  *
@@ -13,6 +13,8 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
 import {
 	buildServerConfig,
+	type ConfiguredToken,
+	credentialProvider,
 	DEFAULT_SERVER_NAME,
 	DEFAULT_TOKEN_ENV,
 	describeToken,
@@ -30,7 +32,7 @@ import {
 } from "./vikunja";
 
 type Scope = "user" | "project";
-type TokenMode = "inline" | "env";
+type TokenMode = "omp" | "env";
 
 interface CommandArgs {
 	sub: "setup" | "status" | "remove";
@@ -50,7 +52,7 @@ const SUBCOMMANDS = [
 const SCOPE_USER = "User: every project";
 const SCOPE_PROJECT = "Project: this directory only (.omp/mcp.json)";
 const TOKEN_ENV = "Environment variable";
-const TOKEN_INLINE = "Store token in mcp.json";
+const TOKEN_OMP = "OMP credential store";
 
 export function parseArgs(input: string): CommandArgs {
 	const words = input.trim().split(/\s+/).filter(Boolean);
@@ -64,7 +66,7 @@ export function parseArgs(input: string): CommandArgs {
 		const word = words[i];
 		if (word === "--user") args.scope = "user";
 		else if (word === "--project") args.scope = "project";
-		else if (word === "--inline") args.tokenMode = "inline";
+		else if (word === "--omp") args.tokenMode = "omp";
 		else if (word === "--env" || word.startsWith("--env=")) {
 			args.tokenMode = "env";
 			const variable = word.slice("--env=".length);
@@ -90,6 +92,30 @@ function configPath(scope: Scope, ctx: ExtensionCommandContext): string {
 
 function suggestReload(ctx: ExtensionCommandContext): void {
 	if (ctx.ui.supportsEditor && !ctx.ui.getEditorText().trim()) ctx.ui.setEditorText("/mcp reload");
+}
+
+function describeTokenSource(source: ConfiguredToken | undefined, token: string | undefined): string {
+	if (!source) return "(no bearer header)";
+	if (source.kind === "omp") return `OMP credentials (${source.provider}${token ? "" : ", not stored"})`;
+	if (source.kind === "env") return `$${source.variable}${token ? "" : " (not set)"}`;
+	return "stored in config (plain text)";
+}
+
+async function credentialStillReferenced(
+	name: string,
+	provider: string,
+	ctx: ExtensionCommandContext,
+): Promise<boolean> {
+	for (const scope of ["project", "user"] as const) {
+		try {
+			const entry = (await readConfigFile(configPath(scope, ctx))).mcpServers?.[name];
+			const source = entry ? describeToken(entry) : undefined;
+			if (source?.kind === "omp" && source.provider === provider) return true;
+		} catch {
+			return true;
+		}
+	}
+	return false;
 }
 
 function report(pi: ExtensionAPI, lines: string[]): void {
@@ -124,24 +150,20 @@ async function setup(pi: ExtensionAPI, args: CommandArgs, ctx: ExtensionCommandC
 		scope = choice === SCOPE_PROJECT ? "project" : "user";
 	}
 
+	const provider = credentialProvider(args.name);
 	let tokenMode = args.tokenMode;
 	if (!tokenMode) {
+		const ompOption = {
+			label: TOKEN_OMP,
+			description: `Saved in omp's credential store as "${provider}"; mcp.json runs omp token to read it`,
+		};
 		const envOption = {
 			label: TOKEN_ENV,
 			description: `mcp.json references \${${args.envVar}}; omp must be started with it set`,
 		};
-		const inlineOption = {
-			label: TOKEN_INLINE,
-			description:
-				scope === "project"
-					? "Plain text in .omp/mcp.json; do not commit it"
-					: "Plain text in your user mcp.json (mode 0600)",
-		};
-		// Project files tend to get committed; lead with the option that keeps the token out of them.
-		const options = scope === "project" ? [envOption, inlineOption] : [inlineOption, envOption];
-		const choice = await ctx.ui.select("How should omp get the token?", options);
+		const choice = await ctx.ui.select("How should omp get the token?", [ompOption, envOption]);
 		if (!choice) return;
-		tokenMode = choice === TOKEN_ENV ? "env" : "inline";
+		tokenMode = choice === TOKEN_ENV ? "env" : "omp";
 	}
 
 	const envToken = tokenMode === "env" ? process.env[args.envVar]?.trim() : undefined;
@@ -169,14 +191,17 @@ async function setup(pi: ExtensionAPI, args: CommandArgs, ctx: ExtensionCommandC
 		if (!replace) return;
 	}
 
-	const source: TokenSource = tokenMode === "env" ? { kind: "env", variable: args.envVar } : { kind: "inline", token };
+	const source: TokenSource = tokenMode === "env" ? { kind: "env", variable: args.envVar } : { kind: "omp", provider };
+	if (tokenMode === "omp") {
+		await ctx.modelRegistry.authStorage.credentials.set(provider, { type: "api_key", key: token, source: "login" });
+	}
 	const wasDisabled = await upsertServer(filePath, args.name, buildServerConfig(instance.endpoint, source));
 
 	const lines = [
 		`Vikunja ${info.version} MCP connected as "${args.name}"`,
 		`  endpoint: ${instance.endpoint}`,
 		`  config:   ${filePath}`,
-		`  token:    ${tokenMode === "env" ? `$${args.envVar}` : "stored in config"}`,
+		`  token:    ${tokenMode === "env" ? `$${args.envVar}` : `OMP credentials (${provider})`}`,
 		`  tools:    ${probe.tools.length}${probe.tools.length ? ` (${probe.tools.join(", ")})` : ""}`,
 	];
 	if (wasDisabled) lines.push(`Removed "${args.name}" from disabledServers in ${filePath}.`);
@@ -205,18 +230,21 @@ async function status(pi: ExtensionAPI, args: CommandArgs, ctx: ExtensionCommand
 		if (!entry) continue;
 		const url = typeof entry.url === "string" ? entry.url : undefined;
 		const source = describeToken(entry);
+		let token: string | undefined;
+		if (source?.kind === "omp") {
+			token = await ctx.modelRegistry.authStorage.keys.get(source.provider, ctx.sessionManager.getSessionId());
+		} else if (source) {
+			token = resolveToken(source, process.env);
+		}
 		lines.push(`${scope}: "${args.name}" in ${filePath}`);
 		lines.push(`  endpoint: ${url ?? "(none)"}`);
-		lines.push(
-			`  token:    ${!source ? "(no bearer header)" : source.kind === "env" ? `$${source.variable}${process.env[source.variable] ? "" : " (not set)"}` : "stored in config"}`,
-		);
+		lines.push(`  token:    ${describeTokenSource(source, token)}`);
 		if (entry.enabled === false) lines.push("  disabled: enabled is false");
 		if (file.disabledServers?.includes(args.name)) lines.push("  disabled: listed in disabledServers");
 		if (!url || !instanceFromEndpoint(url)) {
 			lines.push("  check:    not a Vikunja MCP endpoint URL");
 			continue;
 		}
-		const token = source && resolveToken(source, process.env);
 		if (!token) {
 			lines.push("  check:    skipped, no token available");
 			continue;
@@ -254,15 +282,23 @@ async function remove(args: CommandArgs, ctx: ExtensionCommandContext): Promise<
 		}
 	}
 	const filePath = configPath(scope, ctx);
+	const source = describeToken((await readConfigFile(filePath)).mcpServers?.[args.name] ?? {});
 	if (!(await ctx.ui.confirm(`Remove the "${args.name}" MCP server?`, filePath))) return;
 	if (!(await removeServer(filePath, args.name))) {
 		ctx.ui.notify(`"${args.name}" is not in ${filePath}.`, "info");
 		return;
 	}
-	ctx.ui.notify(
-		`Removed "${args.name}" from ${filePath}. Run /mcp reload. The token still works until you delete it in Vikunja → Settings → MCP.`,
-		"info",
-	);
+	let message = `Removed "${args.name}" from ${filePath}. Run /mcp reload.`;
+	if (source?.kind === "omp" && !(await credentialStillReferenced(args.name, source.provider, ctx))) {
+		try {
+			await ctx.modelRegistry.authStorage.credentials.remove(source.provider);
+			message += ` Removed OMP credential "${source.provider}".`;
+		} catch (error) {
+			message += ` Could not remove OMP credential "${source.provider}": ${errorMessage(error)}.`;
+		}
+	}
+	message += " The token still works in Vikunja until you delete it in Vikunja → Settings → MCP.";
+	ctx.ui.notify(message, "info");
 	suggestReload(ctx);
 }
 

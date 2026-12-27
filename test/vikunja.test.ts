@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { parseArgs } from "../src/index";
 import {
 	buildServerConfig,
+	credentialProvider,
 	describeToken,
 	fetchInstanceInfo,
 	normalizeInstance,
@@ -44,10 +45,10 @@ describe("parseSseMessages", () => {
 });
 
 describe("token header", () => {
-	test("round-trips inline and env sources", () => {
-		const inline = buildServerConfig("https://x/api/v2/mcp", { kind: "inline", token: "tk_abc" });
-		expect(inline.headers).toEqual({ Authorization: "Bearer tk_abc" });
-		expect(describeToken(inline)).toEqual({ kind: "inline", token: "tk_abc" });
+	test("round-trips OMP credential and env sources", () => {
+		const omp = buildServerConfig("https://x/api/v2/mcp", { kind: "omp", provider: "vikunja-mcp" });
+		expect(omp.headers).toEqual({ Authorization: "!printf 'Bearer %s' \"$(omp token vikunja-mcp)\"" });
+		expect(describeToken(omp)).toEqual({ kind: "omp", provider: "vikunja-mcp" });
 
 		const env = buildServerConfig("https://x/api/v2/mcp", { kind: "env", variable: "VK_TOKEN" });
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: omp's mcp.json env placeholder, not a template
@@ -55,9 +56,22 @@ describe("token header", () => {
 		expect(describeToken(env)).toEqual({ kind: "env", variable: "VK_TOKEN" });
 	});
 
-	test("matches the header name case-insensitively", () => {
+	test("recognizes legacy inline bearer headers and matches header names case-insensitively", () => {
 		expect(describeToken({ headers: { authorization: "bearer t" } })).toEqual({ kind: "inline", token: "t" });
 		expect(describeToken({ headers: { "X-Other": "1" } })).toBeUndefined();
+	});
+
+	test("rejects an unsafe credential provider id", () => {
+		expect(() => buildServerConfig("https://x/api/v2/mcp", { kind: "omp", provider: "bad;id" })).toThrow(
+			"Invalid credential provider",
+		);
+	});
+});
+
+describe("credentialProvider", () => {
+	test("maps server names to lowercase omp credential provider ids", () => {
+		expect(credentialProvider("vikunja")).toBe("vikunja-mcp");
+		expect(credentialProvider("Work")).toBe("vikunja-mcp-work");
 	});
 });
 
@@ -76,10 +90,12 @@ describe("parseArgs", () => {
 			name: "work",
 		});
 		expect(parseArgs("remove --user")).toMatchObject({ sub: "remove", scope: "user" });
+		expect(parseArgs("setup --omp")).toMatchObject({ sub: "setup", tokenMode: "omp" });
 	});
 
 	test("rejects unknown and malformed options", () => {
 		expect(() => parseArgs("setup --bogus")).toThrow("Unknown option");
+		expect(() => parseArgs("setup --inline")).toThrow("Unknown option");
 		expect(() => parseArgs("setup --env=1BAD")).toThrow("Invalid environment variable");
 		expect(() => parseArgs("setup --name")).toThrow("--name");
 		expect(() => parseArgs("setup a b")).toThrow("Unexpected argument");
@@ -98,7 +114,11 @@ describe("mcp.json editing", () => {
 	});
 
 	test("creates the file with schema and owner-only mode", async () => {
-		await upsertServer(file, "vikunja", buildServerConfig("https://x/api/v2/mcp", { kind: "inline", token: "t" }));
+		await upsertServer(
+			file,
+			"vikunja",
+			buildServerConfig("https://x/api/v2/mcp", { kind: "omp", provider: "vikunja-mcp" }),
+		);
 		const config = await readConfigFile(file);
 		expect(config.$schema).toContain("mcp-schema.json");
 		expect(config.mcpServers?.vikunja).toMatchObject({ type: "http", url: "https://x/api/v2/mcp" });
@@ -134,7 +154,7 @@ describe("mcp.json editing", () => {
 		await fs.mkdir(path.dirname(file), { recursive: true });
 		await fs.writeFile(file, "{ broken");
 		await expect(
-			upsertServer(file, "vikunja", buildServerConfig("https://x", { kind: "inline", token: "t" })),
+			upsertServer(file, "vikunja", buildServerConfig("https://x", { kind: "omp", provider: "vikunja-mcp" })),
 		).rejects.toThrow("not valid JSON");
 		expect(await fs.readFile(file, "utf-8")).toBe("{ broken");
 	});

@@ -11,8 +11,16 @@ export const MIN_VERSION: Version = [2, 7, 0];
 export const MCP_PATH = "/api/v2/mcp";
 export const DEFAULT_SERVER_NAME = "vikunja";
 export const DEFAULT_TOKEN_ENV = "VIKUNJA_MCP_TOKEN";
+export const CREDENTIAL_PROVIDER_PREFIX = "vikunja-mcp";
 export const MCP_SCHEMA_URL =
 	"https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json";
+
+/** omp credential-store provider id for an MCP server entry. */
+export function credentialProvider(serverName: string): string {
+	return serverName === DEFAULT_SERVER_NAME
+		? CREDENTIAL_PROVIDER_PREFIX
+		: `${CREDENTIAL_PROVIDER_PREFIX}-${serverName.toLowerCase()}`;
+}
 
 const PROBE_PROTOCOL_VERSION = "2025-06-18";
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -286,28 +294,43 @@ export interface McpConfigFile {
 	[key: string]: unknown;
 }
 
-export type TokenSource = { kind: "inline"; token: string } | { kind: "env"; variable: string };
+export type TokenSource = { kind: "omp"; provider: string } | { kind: "env"; variable: string };
+/** Token source found in an existing config; inline is accepted only for legacy entries. */
+export type ConfiguredToken = TokenSource | { kind: "inline"; token: string };
 
 export function buildServerConfig(endpoint: string, token: TokenSource): HttpServerConfig {
-	const value = token.kind === "inline" ? token.token : `\${${token.variable}}`;
-	return { type: "http", url: endpoint, headers: { Authorization: `Bearer ${value}` } };
+	let authorization: string;
+	if (token.kind === "omp") {
+		if (!/^[a-z0-9][a-z0-9._-]*$/.test(token.provider)) {
+			throw new Error(`Invalid credential provider: ${token.provider}`);
+		}
+		authorization = `!printf 'Bearer %s' "$(omp token ${token.provider})"`;
+	} else {
+		authorization = `Bearer \${${token.variable}}`;
+	}
+	return { type: "http", url: endpoint, headers: { Authorization: authorization } };
 }
 
 /** How a configured entry supplies its token. `undefined` when there is no bearer header. */
-export function describeToken(config: Record<string, unknown>): TokenSource | undefined {
+export function describeToken(config: Record<string, unknown>): ConfiguredToken | undefined {
 	const headers = config.headers as Record<string, unknown> | undefined;
 	if (!headers) return undefined;
 	const auth = Object.entries(headers).find(([key]) => key.toLowerCase() === "authorization")?.[1];
 	if (typeof auth !== "string") return undefined;
-	const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
+	const value = auth.trim();
+	const omp = /^!\s*printf 'Bearer %s' "\$\(omp token ([a-z0-9][a-z0-9._-]*)\)"$/.exec(value);
+	if (omp) return { kind: "omp", provider: omp[1] };
+	const match = /^Bearer\s+(.+)$/i.exec(value);
 	if (!match) return undefined;
 	const env = /^\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}$/.exec(match[1]);
 	return env ? { kind: "env", variable: env[1] } : { kind: "inline", token: match[1] };
 }
 
-/** Token value as omp would send it: env references resolved against `env`. */
-export function resolveToken(source: TokenSource, env: Record<string, string | undefined>): string | undefined {
-	return source.kind === "inline" ? source.token : env[source.variable] || undefined;
+/** Token value as omp would send it: env references resolved against `env`; OMP credentials are resolved by the caller. */
+export function resolveToken(source: ConfiguredToken, env: Record<string, string | undefined>): string | undefined {
+	if (source.kind === "inline") return source.token;
+	if (source.kind === "env") return env[source.variable] || undefined;
+	return undefined;
 }
 
 export async function readConfigFile(filePath: string): Promise<McpConfigFile> {
