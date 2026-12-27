@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { parseArgs } from "../src/index";
+import { activateServer, parseArgs, type ServerActivator } from "../src/index";
 import {
 	buildServerConfig,
 	credentialProvider,
@@ -72,6 +72,56 @@ describe("credentialProvider", () => {
 	test("maps server names to lowercase omp credential provider ids", () => {
 		expect(credentialProvider("vikunja")).toBe("vikunja-mcp");
 		expect(credentialProvider("Work")).toBe("vikunja-mcp-work");
+	});
+});
+
+describe("activateServer", () => {
+	const config = buildServerConfig("https://x/api/v2/mcp", { kind: "omp", provider: "vikunja-mcp" });
+
+	test("reports when no MCP manager is live", async () => {
+		expect(await activateServer(undefined, "vikunja", config)).toBe(false);
+	});
+
+	test("mounts and replaces servers in the live manager", async () => {
+		const calls: string[] = [];
+		const manager: ServerActivator = {
+			listServers: () => [],
+			mountServer: async (name, serverConfig, options) => {
+				expect(serverConfig).toBe(config);
+				calls.push(`mount:${name}:${options?.replace === true}`);
+			},
+			restartServer: async (name) => {
+				calls.push(`restart:${name}`);
+			},
+		};
+		expect(await activateServer(manager, "vikunja", config)).toBe(true);
+		expect(calls).toEqual(["mount:vikunja:false"]);
+
+		calls.length = 0;
+		const mounted: ServerActivator = { ...manager, listServers: () => [{ name: "vikunja", origin: "mounted" }] };
+		expect(await activateServer(mounted, "vikunja", config)).toBe(true);
+		expect(calls).toEqual(["mount:vikunja:true"]);
+	});
+
+	test("updates and restarts an existing configured server", async () => {
+		const calls: string[] = [];
+		const manager: ServerActivator & {
+			updateServerConfig: (name: string, serverConfig: typeof config) => Promise<void>;
+		} = {
+			listServers: () => [{ name: "vikunja", origin: "config" }],
+			mountServer: async () => {
+				throw new Error("mount should not be called");
+			},
+			updateServerConfig: async (name, serverConfig) => {
+				expect(serverConfig).toBe(config);
+				calls.push(`update:${name}`);
+			},
+			restartServer: async (name) => {
+				calls.push(`restart:${name}`);
+			},
+		};
+		expect(await activateServer(manager, "vikunja", config)).toBe(true);
+		expect(calls).toEqual(["update:vikunja", "restart:vikunja"]);
 	});
 });
 

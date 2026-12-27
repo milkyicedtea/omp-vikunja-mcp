@@ -11,6 +11,7 @@
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
+import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp";
 import {
 	buildServerConfig,
 	type ConfiguredToken,
@@ -20,6 +21,7 @@ import {
 	describeToken,
 	errorMessage,
 	fetchInstanceInfo,
+	type HttpServerConfig,
 	instanceFromEndpoint,
 	type McpConfigFile,
 	normalizeInstance,
@@ -129,6 +131,37 @@ function report(pi: ExtensionAPI, lines: string[]): void {
 	});
 }
 
+export interface ServerActivator {
+	listServers(): Array<{ name: string; origin: string }>;
+	mountServer(name: string, config: HttpServerConfig, options?: { replace?: boolean }): Promise<unknown>;
+	restartServer(name: string): Promise<unknown>;
+}
+
+/** Mount a new server or refresh an existing one in the live omp MCP manager. */
+export async function activateServer(
+	manager: ServerActivator | undefined,
+	name: string,
+	config: HttpServerConfig,
+): Promise<boolean> {
+	if (!manager) return false;
+	const existing = manager.listServers().find((server) => server.name === name);
+	if (!existing) {
+		await manager.mountServer(name, config);
+		return true;
+	}
+	if (existing.origin === "mounted") {
+		await manager.mountServer(name, config, { replace: true });
+		return true;
+	}
+	const updater = manager as ServerActivator & {
+		updateServerConfig?: (name: string, config: HttpServerConfig) => Promise<unknown> | undefined;
+	};
+	const pending = updater.updateServerConfig?.(name, config);
+	if (pending) await pending.catch(() => {});
+	await manager.restartServer(name);
+	return true;
+}
+
 async function setup(pi: ExtensionAPI, args: CommandArgs, ctx: ExtensionCommandContext): Promise<void> {
 	const rawUrl = args.url ?? (await ctx.ui.input("Vikunja URL", "https://vikunja.example"));
 	if (!rawUrl?.trim()) return;
@@ -195,7 +228,17 @@ async function setup(pi: ExtensionAPI, args: CommandArgs, ctx: ExtensionCommandC
 	if (tokenMode === "omp") {
 		await ctx.modelRegistry.authStorage.credentials.set(provider, { type: "api_key", key: token, source: "login" });
 	}
-	const wasDisabled = await upsertServer(filePath, args.name, buildServerConfig(instance.endpoint, source));
+	const serverConfig = buildServerConfig(instance.endpoint, source);
+	const wasDisabled = await upsertServer(filePath, args.name, serverConfig);
+	let loaded = false;
+	let loadError: string | undefined;
+	if (tokenMode === "omp" || envToken) {
+		try {
+			loaded = await activateServer(MCPManager.instance(), args.name, serverConfig);
+		} catch (error) {
+			loadError = errorMessage(error);
+		}
+	}
 
 	const lines = [
 		`Vikunja ${info.version} MCP connected as "${args.name}"`,
@@ -208,7 +251,10 @@ async function setup(pi: ExtensionAPI, args: CommandArgs, ctx: ExtensionCommandC
 	if (tokenMode === "env" && !envToken) {
 		lines.push(`Set ${args.envVar} in the environment that launches omp, then restart omp:`);
 		lines.push(`  export ${args.envVar}='<token>'`);
+	} else if (loaded) {
+		lines.push(`"${args.name}" is loaded in this session.`);
 	} else {
+		if (loadError) lines.push(`Could not load "${args.name}" into this session: ${loadError}`);
 		lines.push("Run /mcp reload to load its tools into this session.");
 		suggestReload(ctx);
 	}
