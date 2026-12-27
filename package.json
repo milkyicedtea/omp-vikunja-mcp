@@ -2,12 +2,20 @@
 	"name": "omp-vikunja-mcp",
 	"version": "0.1.0",
 	"description": "omp extension that connects Vikunja's MCP server (Vikunja >= 2.7.0) to omp",
+	"license": "MIT",
 	"type": "module",
-	"private": true,
 	"keywords": [
 		"omp-extension",
 		"vikunja",
 		"mcp"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/milkyicedtea/omp-vikunja-mcp.git"
+	},
+	"files": [
+		"src",
+		"CHANGELOG.md"
 	],
 	"omp": {
 		"extensions": [
@@ -22,7 +30,12 @@
 		"typecheck": "tsc --noEmit"
 	},
 	"peerDependencies": {
-		"@oh-my-pi/pi-coding-agent": "*"
+		"@oh-my-pi/pi-coding-agent": "^19.4.8"
+	},
+	"peerDependenciesMeta": {
+		"@oh-my-pi/pi-coding-agent": {
+			"optional": true
+		}
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.5",
