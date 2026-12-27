@@ -147,7 +147,7 @@ export async function probeMcp(endpoint: string, token: string, signal?: AbortSi
 			{
 				protocolVersion: PROBE_PROTOCOL_VERSION,
 				capabilities: {},
-				clientInfo: { name: "omp-vikunja-mcp", version: "0.1.0" },
+				clientInfo: { name: "omp-vikunja-mcp", version: "0.2.0" },
 			},
 			signal,
 		)) as { protocolVersion?: string; serverInfo?: { name?: string; version?: string } };

@@ -1,6 +1,6 @@
 {
 	"name": "omp-vikunja-mcp",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "omp extension that connects Vikunja's MCP server (Vikunja >= 2.7.0) to omp",
 	"license": "MIT",
 	"type": "module",

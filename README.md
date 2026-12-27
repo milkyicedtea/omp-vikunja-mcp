@@ -5,7 +5,7 @@ Connects [Oh My Pi](https://omp.sh) to the [MCP server](https://vikunja.io/help/
 ## Install
 
 ```sh
-omp install github:milkyicedtea/omp-vikunja-mcp#v0.1.0
+omp install github:milkyicedtea/omp-vikunja-mcp#v0.2.0
 ```
 
 For local development:
